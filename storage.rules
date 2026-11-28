@@ -1,0 +1,16 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /albums/{albumId}/{all=**} {
+      allow get: if true;
+      allow list: if request.auth != null
+        && firestore.get(/databases/(default)/documents/albums/$(albumId)).data.owner == request.auth.uid;
+      allow create, update: if request.auth != null
+        && firestore.get(/databases/(default)/documents/albums/$(albumId)).data.owner == request.auth.uid
+        && request.resource.size < 60 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow delete: if request.auth != null
+        && firestore.get(/databases/(default)/documents/albums/$(albumId)).data.owner == request.auth.uid;
+    }
+  }
+}
