@@ -1,7 +1,9 @@
 // TìmẢnh — tìm ảnh bằng khuôn mặt. Một trang, chạy với Firebase hoặc chế độ thử (IndexedDB).
 const CONF = Object.assign({ appName: 'TìmẢnh', firebase: null, allowSignup: false, defaultContact: '', defaultRetentionDays: 30,
-  googleApiKey: '', keepOriginal: true, maxSide: 2560, quality: 0.88, thumbSide: 480, thumbQuality: 0.78, uploadConcurrency: 4, faceApiUrl: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js', modelUrl: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model' }, window.APP_CONFIG || {});
-const LEVELS = { wide: 0.56, normal: 0.5, strict: 0.44 };
+  googleApiKey: '', keepOriginal: true, maxSide: 2560, quality: 0.88, thumbSide: 480, thumbQuality: 0.78, uploadConcurrency: 4, faceApiUrl: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js', modelUrl: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model', ortUrl: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/', sfaceUrl: 'https://huggingface.co/opencv/face_recognition_sface/resolve/main/face_recognition_sface_2021dec.onnx', yunetUrl: 'https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx' }, window.APP_CONFIG || {});
+// Ngưỡng độ giống (cosine) cho bộ nhận diện SFace — hiệu chỉnh trên ảnh sự kiện thật
+const LEVELS = { wide: 0.40, normal: 0.45, strict: 0.52 };
+const FACE_MODEL = 'sface1';
 const LEVEL_NAMES = { wide: 'Rộng', normal: 'Chuẩn', strict: 'Chặt' };
 const CHUNK_BYTES = 600000, CHUNK_MAX = 400, MIN_FACE = 22;
 
@@ -163,7 +165,7 @@ if (window.caches) {
 }
 
 /* ---------------- nhận diện khuôn mặt ---------------- */
-let modelsP = null;
+let modelsP = null, modelsReady = false;
 function ensureModels(onMsg) {
   return modelsP ||= (async () => {
     await loadScript(CONF.faceApiUrl);
@@ -172,10 +174,69 @@ function ensureModels(onMsg) {
     try { await fa.tf.setBackend('webgl'); } catch {}
     await fa.tf.ready();
     onMsg?.('Đang tải bộ nhận diện…');
-    await Promise.all([fa.nets.ssdMobilenetv1, fa.nets.faceLandmark68Net, fa.nets.faceRecognitionNet].map(n => n.loadFromUri(CONF.modelUrl)));
-    return fa;
+    await Promise.all([fa.nets.ssdMobilenetv1.loadFromUri(CONF.modelUrl), ensureSFace(), ensureYuNet()]);
+    modelsReady = true; return fa;
   })().catch(e => { modelsP = null; throw e; });
 }
+// SFace (OpenCV Zoo, Apache-2.0): bộ trích đặc trưng khuôn mặt mạnh hơn nhiều so với face-api, nhất là với khuôn mặt châu Á
+async function cachedBytes(url) {
+  try { const c = await caches.open(MODEL_CACHE); let r = await c.match(url); if (!r) { r = await fetch(url); if (!r.ok) throw new Error('HTTP ' + r.status); await c.put(url, r.clone()); } return await r.arrayBuffer(); }
+  catch { const r = await fetch(url); if (!r.ok) throw new Error('Không tải được bộ nhận diện'); return r.arrayBuffer(); }
+}
+let ortP = null, sfaceP = null, yunetP = null;
+const ensureOrt = () => ortP ||= loadScript(CONF.ortUrl + 'ort.wasm.min.js').then(() => {
+  ort.env.wasm.wasmPaths = CONF.ortUrl;
+  ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
+}).catch(e => { ortP = null; throw e; });
+const session = url => ensureOrt().then(async () => ort.InferenceSession.create(await cachedBytes(url), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' }));
+function ensureSFace() { return sfaceP ||= session(CONF.sfaceUrl).catch(e => { sfaceP = null; throw e; }); }
+function ensureYuNet() { return yunetP ||= session(CONF.yunetUrl).catch(e => { yunetP = null; throw e; }); }
+// YuNet (OpenCV Zoo) chạy trên vùng quanh mỗi khuôn mặt: lấy 5 điểm mốc chính xác để căn mặt cho SFace,
+// đồng thời loại các vùng không phải mặt người mà bộ dò đầu tiên nhận nhầm
+const yuCv = document.createElement('canvas'); yuCv.width = yuCv.height = 640;
+const yuCtx = yuCv.getContext('2d', { willReadFrequently: true });
+async function yunetRefine(src, f) {
+  const side = 2.2 * Math.max(f.w, f.h), x0 = f.x + f.w / 2 - side / 2, y0 = f.y + f.h / 2 - side / 2, k = 640 / side;
+  yuCtx.setTransform(1, 0, 0, 1, 0, 0); yuCtx.fillStyle = '#000'; yuCtx.fillRect(0, 0, 640, 640);
+  yuCtx.imageSmoothingQuality = 'high'; yuCtx.setTransform(k, 0, 0, k, -x0 * k, -y0 * k); yuCtx.drawImage(src, 0, 0);
+  const px = yuCtx.getImageData(0, 0, 640, 640).data, n = 640 * 640, x = new Float32Array(3 * n);
+  for (let i = 0; i < n; i++) { x[i] = px[i * 4 + 2]; x[n + i] = px[i * 4 + 1]; x[2 * n + i] = px[i * 4]; } // BGR như OpenCV
+  const sess = await ensureYuNet(), o = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', x, [1, 3, 640, 640]) });
+  let best = null;
+  for (const st of [8, 16, 32]) {
+    const cols = 640 / st, cls = o['cls_' + st].data, obj = o['obj_' + st].data, bb = o['bbox_' + st].data, kp = o['kps_' + st].data;
+    for (let i = 0; i < cls.length; i++) {
+      const sc = Math.sqrt(Math.min(1, Math.max(0, cls[i])) * Math.min(1, Math.max(0, obj[i]))); if (sc < 0.5) continue;
+      const r = Math.floor(i / cols), c = i % cols, cx = (c + bb[i * 4]) * st, cy = (r + bb[i * 4 + 1]) * st;
+      const dc = Math.hypot(cx - 320, cy - 320); // mặt gần tâm vùng cắt nhất (chính là mặt đang xét)
+      if (dc > 160) continue;
+      const val = sc - dc / 1000;
+      if (!best || val > best.v) best = { v: val, s: sc, pts: [0, 1, 2, 3, 4].map(j => [(kp[i * 10 + 2 * j] + c) * st / k + x0, (kp[i * 10 + 2 * j + 1] + r) * st / k + y0]) };
+    }
+  }
+  return best;
+}
+// căn mặt về khung 112×112 theo 5 điểm chuẩn ArcFace (mắt, mũi, khóe miệng) rồi lấy vector 128 chiều đã chuẩn hóa
+const ARC_DST = [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]];
+const alignCv = document.createElement('canvas'); alignCv.width = alignCv.height = 112;
+const alignCtx = alignCv.getContext('2d', { willReadFrequently: true });
+async function sfaceEmbed(src, pts) {
+  let ms = [0, 0], md = [0, 0];
+  for (let i = 0; i < 5; i++) { ms[0] += pts[i][0] / 5; ms[1] += pts[i][1] / 5; md[0] += ARC_DST[i][0] / 5; md[1] += ARC_DST[i][1] / 5; }
+  let a = 0, b = 0, v = 0;
+  for (let i = 0; i < 5; i++) { const sx = pts[i][0] - ms[0], sy = pts[i][1] - ms[1], dx = ARC_DST[i][0] - md[0], dy = ARC_DST[i][1] - md[1]; a += sx * dx + sy * dy; b += sx * dy - sy * dx; v += sx * sx + sy * sy; }
+  const p = a / v, q = b / v, tx = md[0] - (p * ms[0] - q * ms[1]), ty = md[1] - (q * ms[0] + p * ms[1]);
+  alignCtx.setTransform(1, 0, 0, 1, 0, 0); alignCtx.fillStyle = '#000'; alignCtx.fillRect(0, 0, 112, 112);
+  alignCtx.imageSmoothingEnabled = true; alignCtx.imageSmoothingQuality = 'high';
+  alignCtx.setTransform(p, q, -q, p, tx, ty); alignCtx.drawImage(src, 0, 0);
+  const px = alignCtx.getImageData(0, 0, 112, 112).data, n = 112 * 112, x = new Float32Array(3 * n);
+  for (let i = 0; i < n; i++) { x[i] = px[i * 4]; x[n + i] = px[i * 4 + 1]; x[2 * n + i] = px[i * 4 + 2]; }
+  const sess = await ensureSFace();
+  const out = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', x, [1, 3, 112, 112]) });
+  const e = out[sess.outputNames[0]].data; let nn = 0; for (let i = 0; i < 128; i++) nn += e[i] * e[i]; nn = Math.sqrt(nn) || 1;
+  const d = new Float32Array(128); for (let i = 0; i < 128; i++) d[i] = e[i] / nn; return d;
+}
+
 async function loadBitmap(file) {
   try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); }
   catch {
@@ -209,12 +270,14 @@ async function detectFaces(canvas) {
     if (w !== W && all.length && Math.min(...all.map(f => f.w)) > W * 0.07) break;
     let src = canvas;
     if (w !== W || h !== H) { src = document.createElement('canvas'); src.width = w; src.height = h; src.getContext('2d').drawImage(canvas, x, y, w, h, 0, 0, w, h); }
-    const res = await fa.detectAllFaces(src, opt).withFaceLandmarks().withFaceDescriptors();
-    for (const r of res) { const b = r.detection.box; all.push({ x: b.x + x, y: b.y + y, w: b.width, h: b.height, s: r.detection.score, d: r.descriptor }); }
+    const res = await fa.detectAllFaces(src, opt);
+    for (const r of res) { const b = r.box; all.push({ x: b.x + x, y: b.y + y, w: b.width, h: b.height, s: r.score }); }
   }
   all.sort((a, b) => b.s - a.s); const keep = [];
   for (const f of all) if (f.w >= MIN_FACE && f.h >= MIN_FACE && !keep.some(k => overlap(k, f) > 0.4)) keep.push(f);
-  return keep;
+  const out = [];
+  for (const f of keep) { const y = await yunetRefine(canvas, f); if (!y) continue; f.pts = y.pts; f.d = await sfaceEmbed(canvas, f.pts); out.push(f); }
+  return out;
 }
 function encD(d) { let s = ''; for (let i = 0; i < 128; i++) s += String.fromCharCode((Math.max(-127, Math.min(127, Math.round(d[i] * 256))) + 256) & 255); return btoa(s); }
 function decD(b64, out, off) { const s = atob(b64); for (let i = 0; i < 128; i++) { let v = s.charCodeAt(i); if (v > 127) v -= 256; out[off + i] = v / 256; } }
@@ -238,22 +301,34 @@ class AlbumIndex {
     const c = this.chunks.get(cid); c.size += size; c.count++; return cid;
   }
   get faceCount() { return this.photos.reduce((s, p) => s + (p.f?.length || 0), 0); }
+  get stale() { return this.photos.filter(p => p.m !== FACE_MODEL); } // ảnh quét bằng bộ nhận diện cũ
   build() {
-    if (!this.dirty) return; const n = this.faceCount;
+    if (!this.dirty) return; const fs = p => p.m === FACE_MODEL ? p.f || [] : [];
+    const n = this.photos.reduce((s, p) => s + fs(p).length, 0);
     this.M = new Float32Array(n * 128); this.f2p = new Int32Array(n); let k = 0;
-    this.photos.forEach((p, pi) => (p.f || []).forEach(f => { decD(f.d, this.M, k * 128); this.f2p[k++] = pi; }));
+    this.photos.forEach((p, pi) => fs(p).forEach(f => { decD(f.d, this.M, k * 128); this.f2p[k++] = pi; }));
     this.dirty = false;
   }
+  // độ giống lớn nhất của từng khuôn mặt trong album với danh sách mặt cần tìm
+  _sims(qs) {
+    const M = this.M, n = this.f2p.length, out = new Float32Array(n).fill(-1);
+    for (let k = 0; k < n; k++) { const o = k * 128; let best = -1; for (const q of qs) { let s = 0; for (let i = 0; i < 128; i++) s += M[o + i] * q[i]; if (s > best) best = s; } out[k] = best; }
+    return out;
+  }
   search(queries, thr) {
-    this.build(); const M = this.M, best = new Float32Array(this.photos.length).fill(9);
-    for (let k = 0; k < this.f2p.length; k++) {
-      let dmin = 9; const o = k * 128;
-      for (const q of queries) { let s = 0; for (let i = 0; i < 128; i++) { const t = M[o + i] - q[i]; s += t * t; } if (s < dmin) dmin = s; }
-      const pi = this.f2p[k]; if (dmin < best[pi]) best[pi] = dmin;
+    this.build(); const n = this.f2p.length; if (!n) return [];
+    let sims = this._sims(queries);
+    // mở rộng truy vấn: lấy thêm những ảnh chắc chắn là người đó (rất giống) làm mẫu,
+    // để bắt được các góc mặt, ánh sáng khác mà một tấm selfie không có
+    const strong = [...sims.keys()].filter(k => sims[k] >= Math.max(thr + 0.14, 0.58)).sort((a, b) => sims[b] - sims[a]).slice(0, 12);
+    if (strong.length) {
+      const extra = this._sims(strong.map(k => this.M.subarray(k * 128, k * 128 + 128)));
+      sims = sims.map((v, k) => Math.max(v, extra[k] - 0.04));
     }
-    const t2 = thr * thr, out = [];
-    this.photos.forEach((p, i) => { if (best[i] <= t2) out.push({ p, d: Math.sqrt(best[i]) }); });
-    return out.sort((a, b) => a.d - b.d).map(x => x.p);
+    const best = new Float32Array(this.photos.length).fill(-1);
+    for (let k = 0; k < n; k++) { const pi = this.f2p[k]; if (sims[k] > best[pi]) best[pi] = sims[k]; }
+    const out = []; this.photos.forEach((p, i) => { if (best[i] >= thr) out.push({ p, s: best[i] }); });
+    return out.sort((a, b) => b.s - a.s).map(x => x.p);
   }
   async remove(ids) {
     const del = new Set(ids), byChunk = new Map(); let faces = 0;
@@ -353,6 +428,7 @@ class Uploader {
     const entry = { i: id, n: file.name, w: W, h: H, f: faces.map(f => ({ b: [r4(f.x / W), r4(f.y / H), r4(f.w / W), r4(f.h / H)], d: encD(f.d) })) };
     if (ob) entry.o = 1;
     if (item.drive) entry.g = item.id; // ảnh gốc nằm trên Drive
+    entry.m = FACE_MODEL;
     this.st.faces += entry.f.length; this.st.inBytes += file.size;
     return { id, fb, tb, ob, entry };
   }
@@ -490,7 +566,7 @@ function FaceFinder(el, { onReady, buttonText = 'Lọc ảnh', compact = false }
     if (!blob) return;
     empty.classList.add('hide'); stage.classList.remove('hide');
     const url = URL.createObjectURL(blob);
-    stage.innerHTML = `<div class="stage"><img alt="Ảnh đã chọn" src="${url}"><div class="scanline"></div></div><span class="small mute row"><span class="spin"></span>Đang tìm khuôn mặt…</span>`;
+    stage.innerHTML = `<div class="stage"><img alt="Ảnh đã chọn" src="${url}"><div class="scanline"></div></div><span class="small mute row"><span class="spin"></span>${modelsReady ? 'Đang tìm khuôn mặt…' : 'Đang tải bộ nhận diện (lần đầu khoảng 45 MB, lần sau có ngay)…'}</span>`;
     try {
       const bmp = await loadBitmap(blob); const canvas = drawScaled(bmp, 1600); bmp.close?.();
       const faces = await detectFaces(canvas);
@@ -651,6 +727,7 @@ async function viewAlbumAdmin(id, tab = 'up') {
       <p class="mute small">JPG, PNG, WEBP. ${CONF.keepOriginal ? 'Giữ nguyên ảnh gốc để khách tải về, web dùng bản nhẹ để xem cho nhanh.' : `Ảnh được nén còn ${CONF.maxSide}px trước khi tải lên.`} Ảnh đã có sẽ tự bỏ qua.</p>
       <div class="row" style="justify-content:center"><button class="btn pri" data-pf>${ic('img')}Chọn ảnh</button><button class="btn" data-pd>${ic('folder')}Chọn thư mục</button></div></div>
       <input type="file" accept="image/*" multiple hidden data-if><input type="file" webkitdirectory multiple hidden data-id>
+      ${index.stale.length ? `<div class="card pad" style="margin-top:16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;border-color:var(--acc)"><div class="grow"><b>${nf(index.stale.length)} ảnh được quét bằng bộ nhận diện cũ</b><p class="small mute">Bộ nhận diện mới chính xác hơn nhiều. Xóa các ảnh này rồi nhập lại để khách tìm đúng.</p></div><button class="btn pri" data-rescan>Xóa để nhập lại</button></div>` : ''}
       <form class="card pad" data-gd style="margin-top:16px;display:grid;gap:10px">
         <div><h3>Hoặc dán link thư mục Google Drive</h3><p class="mute small" style="margin-top:4px">Thư mục để chế độ “Bất kỳ ai có đường liên kết”. Ảnh gốc giữ nguyên trên Drive, web chỉ lưu bản xem nên nhập nhanh hơn nhiều. Thợ ảnh thêm ảnh mới thì dán lại, ảnh đã có tự bỏ qua.</p></div>
         <div class="row"><input class="inp grow" placeholder="https://drive.google.com/drive/folders/..." aria-label="Link thư mục Google Drive" value="${esc(album.driveUrl || '')}"><button class="btn pri">${ic('link')}Nhập từ Drive</button></div>
@@ -667,6 +744,12 @@ async function viewAlbumAdmin(id, tab = 'up') {
     ['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
     drop.addEventListener('drop', async e => { const files = await filesFromDrop(e.dataTransfer); up.add(files); });
     $('[data-pause]', body).onclick = () => up.pause(!up.paused);
+    $('[data-rescan]', body)?.addEventListener('click', async () => {
+      if (up.running) return toast('Đang tải ảnh lên, hãy đợi xong', true);
+      const ids = index.stale.map(p => p.i);
+      if (!await confirmBox(`Xóa ${ids.length} ảnh quét bằng bộ cũ?`, 'Sau khi xóa, anh nhập lại (từ Drive hoặc kéo thả) để quét bằng bộ nhận diện mới.', 'Xóa để nhập lại', true)) return;
+      const t = busyToast('Đang xóa…'); try { await index.remove(ids); up.seen.clear(); if (!index.photos.length) { album.coverPath = ''; await backend.saveAlbum(id, { coverPath: '' }); } meta(); tabUpload(); toast('Đã xóa, giờ anh nhập lại ảnh'); } catch (x) { toast(x.message, true); } t.done();
+    });
     $('[data-gd]', body).onsubmit = async e => {
       e.preventDefault(); const msg = $('[data-gdmsg]', body), btn = $('[data-gd] button', body), link = $('[data-gd] input', body).value.trim();
       const fid = driveFolderId(link); msg.style.color = '';
@@ -840,3 +923,4 @@ window.addEventListener('beforeunload', e => { if ([...uploaders.values()].some(
   authReady = new Promise(res => backend.onAuth(u => { currentUser = u; res(); if (!first && location.hash.startsWith('#admin')) route(); first = false; }));
   window.addEventListener('hashchange', route); route();
 })();
+window.__timanh = { detectFaces, loadBitmap, drawScaled, ensureModels }; // để kiểm thử

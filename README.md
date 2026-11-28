@@ -90,6 +90,15 @@ Cách dùng: thư mục Drive để chế độ **Bất kỳ ai có đường li
 - Ảnh có nhiều người thì bấm vào đúng khuôn mặt. Bấm **+** để thêm 1–2 ảnh khác của mình.
 - Chọn độ khớp Rộng / Chuẩn / Chặt → **Lọc ảnh** → xem, **Tải ảnh gốc** hoặc **Tải tất cả**.
 
+## Bộ nhận diện khuôn mặt
+
+- **Dò mặt:** SSD MobileNet (face-api), quét cả ảnh và thêm 4 vùng với ảnh đông người.
+- **Căn mặt:** YuNet (OpenCV Zoo) lấy 5 điểm mốc, rồi căn mặt về khung chuẩn 112×112.
+- **Nhận dạng:** SFace (OpenCV Zoo, giấy phép Apache-2.0), mỗi mặt là một vector 128 chiều, so bằng cosine.
+- **Ngưỡng:** Rộng 0,40 / Chuẩn 0,45 / Chặt 0,52, hiệu chỉnh trên ảnh sự kiện thật.
+- **Mở rộng truy vấn:** sau lần lọc đầu, web lấy thêm những ảnh chắc chắn là người đó làm mẫu, để tìm được cả góc mặt nghiêng và ánh sáng khác.
+- Album quét bằng bộ cũ sẽ hiện nút **Xóa để nhập lại**.
+
 ## Hiệu năng
 
 - Thư viện và model nhận diện tải từ CDN jsDelivr, phiên bản cố định. Trang chủ không tải thư viện nhận diện. Thư viện chỉ được tải khi cần, và từ lần thứ hai lấy từ bộ nhớ trình duyệt.
