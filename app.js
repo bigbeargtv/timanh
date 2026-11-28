@@ -1,6 +1,6 @@
 // TìmẢnh — tìm ảnh bằng khuôn mặt. Một trang, chạy với Firebase hoặc chế độ thử (IndexedDB).
 const CONF = Object.assign({ appName: 'TìmẢnh', firebase: null, allowSignup: false, defaultContact: '', defaultRetentionDays: 30,
-  keepOriginal: true, maxSide: 2560, quality: 0.88, thumbSide: 480, thumbQuality: 0.78, uploadConcurrency: 4, faceApiUrl: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js', modelUrl: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model' }, window.APP_CONFIG || {});
+  googleApiKey: '', keepOriginal: true, maxSide: 2560, quality: 0.88, thumbSide: 480, thumbQuality: 0.78, uploadConcurrency: 4, faceApiUrl: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js', modelUrl: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model' }, window.APP_CONFIG || {});
 const LEVELS = { wide: 0.56, normal: 0.5, strict: 0.44 };
 const LEVEL_NAMES = { wide: 'Rộng', normal: 'Chuẩn', strict: 'Chặt' };
 const CHUNK_BYTES = 600000, CHUNK_MAX = 400, MIN_FACE = 22;
@@ -274,13 +274,45 @@ const fpath = (a, i) => `albums/${a}/f/${i}`, tpath = (a, i) => `albums/${a}/t/$
 const extOf = (blob, name) => ({ 'image/webp': '.webp', 'image/png': '.png', 'image/jpeg': '.jpg' }[blob?.type] || (name?.match(/\.[^.]+$/)?.[0] || '.jpg'));
 
 /* ---------------- tải ảnh lên: nén + quét + đẩy song song ---------------- */
+/* ---------------- Google Drive (thư mục chia sẻ công khai) ---------------- */
+const DRIVE = 'https://www.googleapis.com/drive/v3/files';
+const driveFolderId = s => (s.match(/\/folders\/([\w-]{10,})/) || s.match(/[?&]id=([\w-]{10,})/) || s.trim().match(/^([\w-]{20,})$/) || [])[1];
+async function driveFetch(url) {
+  const r = await fetch(url);
+  if (r.ok) return r;
+  let msg = 'HTTP ' + r.status; try { msg = (await r.json()).error?.message || msg; } catch {}
+  if (r.status === 404) msg = 'Không thấy thư mục. Kiểm tra link và chế độ "Bất kỳ ai có đường liên kết"';
+  else if (r.status === 403 && /API key|has not been used|disabled|referer/i.test(msg)) msg = 'API key Google chưa đúng hoặc chưa bật Google Drive API (xem README)';
+  throw new Error(msg);
+}
+async function driveList(folderId, onCount) {
+  const out = [], queue = [[folderId, '']], key = encodeURIComponent(CONF.googleApiKey);
+  while (queue.length) {
+    const [fid, prefix] = queue.shift(); let token = '';
+    do {
+      const q = encodeURIComponent(`'${fid}' in parents and trashed = false`);
+      const url = `${DRIVE}?q=${q}&pageSize=1000&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)&supportsAllDrives=true&includeItemsFromAllDrives=true&key=${key}${token ? '&pageToken=' + token : ''}`;
+      const j = await (await driveFetch(url)).json();
+      for (const f of j.files || []) {
+        if (f.mimeType === 'application/vnd.google-apps.folder') queue.push([f.id, prefix + f.name + '/']);
+        else if (/^image\//.test(f.mimeType)) out.push({ drive: true, id: f.id, name: f.name, path: prefix + f.name, type: f.mimeType, size: +f.size || 0, lastModified: Date.parse(f.modifiedTime) || 0 });
+      }
+      onCount?.(out.length); token = j.nextPageToken || '';
+    } while (token);
+  }
+  return out;
+}
+const driveMedia = async id => (await driveFetch(`${DRIVE}/${id}?alt=media&supportsAllDrives=true&key=${encodeURIComponent(CONF.googleApiKey)}`)).blob();
+const driveDl = id => `https://drive.google.com/uc?export=download&id=${id}`;
+const itemKey = f => f.drive ? `gd|${f.id}` : `${f.name}|${f.size}|${f.lastModified}`;
+
 class Uploader {
   constructor(album, index) { this.album = album; this.index = index; this.items = []; this.pos = 0; this.seen = new Set(); this.errors = []; this.listeners = new Set(); this.inflight = new Set(); this.reset(); this.buf = []; this.chain = Promise.resolve(); }
   reset() { this.st = { total: 0, done: 0, skipped: 0, failed: 0, faces: 0, inBytes: 0, outBytes: 0, t0: 0 }; }
   get running() { return !!this._run; }
   emit() { this.listeners.forEach(f => f()); }
   add(files) {
-    const imgs = files.filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic|heif|avif|gif|bmp)$/i.test(f.name));
+    const imgs = files.filter(f => f.drive || /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic|heif|avif|gif|bmp)$/i.test(f.name));
     if (!imgs.length) return toast('Không có ảnh nào hợp lệ', true);
     if (!this.running && this.pos >= this.items.length) { this.items = []; this.pos = 0; this.errors = []; this.reset(); }
     this.items.push(...imgs); this.st.total += imgs.length;
@@ -293,9 +325,11 @@ class Uploader {
     try { await ensureModels(); } catch (e) { toast(e.message, true); return; }
     while (this.pos < this.items.length) {
       if (this.paused) { await new Promise(r => (this._wake = r)); continue; }
+      // tải trước vài ảnh Drive để mạng và bộ quét mặt chạy song song
+      for (let j = this.pos; j < Math.min(this.items.length, this.pos + 4); j++) { const it = this.items[j]; if (it.drive && !it.blobP) { it.blobP = driveMedia(it.id); it.blobP.catch(() => {}); } }
       const file = this.items[this.pos++];
       try {
-        const id = await sha(`${file.name}|${file.size}|${file.lastModified}`);
+        const id = await sha(itemKey(file));
         if (this.index.byId.has(id) || this.seen.has(id)) { this.st.skipped++; this.emit(); continue; }
         this.seen.add(id);
         const job = await this.prepare(file, id);
@@ -309,13 +343,16 @@ class Uploader {
     const s = this.st; toast(`Xong: ${nf(s.done)} ảnh mới${s.skipped ? `, bỏ qua ${nf(s.skipped)} ảnh trùng` : ''}${s.failed ? `, lỗi ${nf(s.failed)}` : ''}`, !!s.failed, 5000);
   }
   fail(file, e) { this.st.failed++; this.errors.push(`${file.name}: ${e?.message || e}`); }
-  async prepare(file, id) {
+  async prepare(item, id) {
+    let file = item;
+    if (item.drive) { const b = await (item.blobP || driveMedia(item.id)); item.blobP = null; file = new File([b], item.name, { type: b.type || item.type, lastModified: item.lastModified }); }
     const bmp = await loadBitmap(file); const full = drawScaled(bmp, CONF.maxSide); bmp.close?.();
     const faces = await detectFaces(full);
     const [fb, tb] = await Promise.all([toWeb(full, CONF.quality), toWeb(drawScaled(full, CONF.thumbSide), CONF.thumbQuality)]);
-    const W = full.width, H = full.height, ob = CONF.keepOriginal ? file : null;
+    const W = full.width, H = full.height, ob = CONF.keepOriginal && !item.drive ? file : null;
     const entry = { i: id, n: file.name, w: W, h: H, f: faces.map(f => ({ b: [r4(f.x / W), r4(f.y / H), r4(f.w / W), r4(f.h / H)], d: encD(f.d) })) };
     if (ob) entry.o = 1;
+    if (item.drive) entry.g = item.id; // ảnh gốc nằm trên Drive
     this.st.faces += entry.f.length; this.st.inBytes += file.size;
     return { id, fb, tb, ob, entry };
   }
@@ -385,10 +422,12 @@ function Lightbox(albumId, items, k) {
   img.addEventListener('touchend', e => { if (sx == null) return; const dx = e.changedTouches[0].clientX - sx; if (Math.abs(dx) > 50) go(dx < 0 ? 1 : -1); sx = null; });
   document.addEventListener('keydown', key); document.body.append(lb); show();
 }
+// ảnh gốc: trên Drive (g) → trong Storage (o) → bản xem 2560px
+const origBlob = (albumId, p) => p.g ? driveMedia(p.g).catch(() => backend.fileBlob(fpath(albumId, p.i))) : backend.fileBlob(p.o ? opath(albumId, p.i) : fpath(albumId, p.i));
+const origName = (p, b) => (p.g || p.o) && !/webp/.test(b.type) ? p.n : baseName(p.n) + extOf(b);
 async function downloadOne(albumId, p) {
-  const path = p.o ? opath(albumId, p.i) : fpath(albumId, p.i);
-  try { const b = await backend.fileBlob(path); saveBlob(b, p.o ? p.n : baseName(p.n) + extOf(b)); }
-  catch { window.open(await backend.fileUrl(path), '_blank'); }
+  try { const b = await origBlob(albumId, p); saveBlob(b, origName(p, b)); }
+  catch { window.open(p.g ? driveDl(p.g) : await backend.fileUrl(p.o ? opath(albumId, p.i) : fpath(albumId, p.i)), '_blank'); }
 }
 async function downloadZip(albumId, items, name) {
   if (items.length === 1) return downloadOne(albumId, items[0]);
@@ -396,7 +435,7 @@ async function downloadZip(albumId, items, name) {
   const t = busyToast('Đang gom ảnh…'); const zip = new JSZip(); let n = 0; const used = new Set();
   try {
     const q = [...items]; await Promise.all(Array.from({ length: 6 }, async () => {
-      while (q.length) { const p = q.shift(); const b = await backend.fileBlob(p.o ? opath(albumId, p.i) : fpath(albumId, p.i)); const ext = p.o ? extOf(null, p.n) : extOf(b); let fn = baseName(p.n) + ext; while (used.has(fn)) fn = baseName(fn) + '_1' + ext; used.add(fn); zip.file(fn, b); t.set(`Đang gom ảnh ${++n}/${items.length}…`); }
+      while (q.length) { const p = q.shift(); const b = await origBlob(albumId, p); const nm = origName(p, b), ext = nm.match(/\.[^.]+$/)?.[0] || '.jpg'; let fn = baseName(nm) + ext; while (used.has(fn)) fn = baseName(fn) + '_1' + ext; used.add(fn); zip.file(fn, b); t.set(`Đang gom ảnh ${++n}/${items.length}…`); }
     }));
     const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' }, m => t.set(`Đang nén ${Math.round(m.percent)}%…`));
     saveBlob(blob, `${name || 'anh'}.zip`);
@@ -604,6 +643,10 @@ async function viewAlbumAdmin(id, tab = 'up') {
       <p class="mute small">JPG, PNG, WEBP. ${CONF.keepOriginal ? 'Giữ nguyên ảnh gốc để khách tải về, web dùng bản nhẹ để xem cho nhanh.' : `Ảnh được nén còn ${CONF.maxSide}px trước khi tải lên.`} Ảnh đã có sẽ tự bỏ qua.</p>
       <div class="row" style="justify-content:center"><button class="btn pri" data-pf>${ic('img')}Chọn ảnh</button><button class="btn" data-pd>${ic('folder')}Chọn thư mục</button></div></div>
       <input type="file" accept="image/*" multiple hidden data-if><input type="file" webkitdirectory multiple hidden data-id>
+      <form class="card pad" data-gd style="margin-top:16px;display:grid;gap:10px">
+        <div><h3>Hoặc dán link thư mục Google Drive</h3><p class="mute small" style="margin-top:4px">Thư mục để chế độ “Bất kỳ ai có đường liên kết”. Ảnh gốc giữ nguyên trên Drive, web chỉ lưu bản xem nên nhập nhanh hơn nhiều. Thợ ảnh thêm ảnh mới thì dán lại, ảnh đã có tự bỏ qua.</p></div>
+        <div class="row"><input class="inp grow" placeholder="https://drive.google.com/drive/folders/..." aria-label="Link thư mục Google Drive" value="${esc(album.driveUrl || '')}"><button class="btn pri">${ic('link')}Nhập từ Drive</button></div>
+        <p class="small" data-gdmsg></p></form>
       <div data-prog class="card pad hide" style="margin-top:20px">
         <div class="row"><h3 class="grow" data-ph></h3><button class="btn sm" data-pause></button></div>
         <div class="prog" style="margin-top:14px"><i></i></div>
@@ -616,6 +659,22 @@ async function viewAlbumAdmin(id, tab = 'up') {
     ['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
     drop.addEventListener('drop', async e => { const files = await filesFromDrop(e.dataTransfer); up.add(files); });
     $('[data-pause]', body).onclick = () => up.pause(!up.paused);
+    $('[data-gd]', body).onsubmit = async e => {
+      e.preventDefault(); const msg = $('[data-gdmsg]', body), btn = $('[data-gd] button', body), link = $('[data-gd] input', body).value.trim();
+      const fid = driveFolderId(link); msg.style.color = '';
+      if (!CONF.googleApiKey) { msg.style.color = 'var(--bad)'; msg.textContent = 'Chưa có googleApiKey trong config.js. Xem mục "Nhập từ Google Drive" trong README.'; return; }
+      if (!fid) { msg.style.color = 'var(--bad)'; msg.textContent = 'Link chưa đúng. Hãy dán link thư mục dạng drive.google.com/drive/folders/…'; return; }
+      btn.disabled = true; msg.textContent = 'Đang đọc thư mục…';
+      try {
+        const all = await driveList(fid, n => (msg.textContent = `Đang đọc thư mục… thấy ${nf(n)} ảnh`));
+        const keys = await Promise.all(all.map(f => sha(itemKey(f))));
+        const fresh = all.filter((f, k) => !index.byId.has(keys[k]) && !up.seen.has(keys[k]));
+        msg.textContent = `Thấy ${nf(all.length)} ảnh${all.length - fresh.length ? `, ${nf(all.length - fresh.length)} ảnh đã có` : ''}.${fresh.length ? ' Bắt đầu nhập…' : ' Không có ảnh mới.'}`;
+        if (fresh.length) up.add(fresh);
+        if (link !== album.driveUrl) { album.driveUrl = link; backend.saveAlbum(id, { driveUrl: link }).catch(() => {}); }
+      } catch (x) { msg.style.color = 'var(--bad)'; msg.textContent = x.message || String(x); }
+      btn.disabled = false;
+    };
     const render = () => {
       const s = up.st, box = $('[data-prog]', body); if (!box) return; if (!s.total) { box.classList.add('hide'); return; } box.classList.remove('hide');
       const fin = s.done + s.skipped + s.failed, el = (performance.now() - s.t0) / 1000, rate = (s.done + s.skipped) / Math.max(el, 1);

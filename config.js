@@ -19,6 +19,10 @@ window.APP_CONFIG = {
   },
   */
 
+  // API key Google để nhập ảnh từ link thư mục Google Drive (xem README, mục "Nhập từ Google Drive").
+  // Để trống thì chỉ dùng cách kéo thả ảnh.
+  googleApiKey: '',
+
   // Cho phép người lạ tự đăng ký tài khoản ban tổ chức (false = chỉ tạo tài khoản trong Firebase Console)
   allowSignup: false,
 

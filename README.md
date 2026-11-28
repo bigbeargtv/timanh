@@ -45,7 +45,25 @@ Muốn tải lên nhanh hơn và đỡ dung lượng, đặt `keepOriginal: fals
    gsutil cors set cors.json gs://<storageBucket>
    ```
 
-### 2. GitHub Pages
+### 2. Nhập từ Google Drive (khoảng 2 phút)
+
+Cần một API key Google để web đọc được thư mục Drive công khai.
+
+1. Vào https://console.cloud.google.com, chọn **đúng project Firebase** ở thanh trên cùng.
+2. **APIs & Services → Library** → tìm **Google Drive API** → **Enable**.
+3. **APIs & Services → Credentials → Create credentials → API key**.
+4. Bấm vào key vừa tạo để giới hạn:
+   - *Application restrictions*: **Websites** → thêm `https://bigbeargtv.github.io/*` (và tên miền riêng nếu có, ví dụ `https://anh.gmauthentic.pro/*`).
+   - *API restrictions*: **Restrict key** → chỉ chọn **Google Drive API** → Save.
+5. Dán key vào `config.js`, phần `googleApiKey: 'AIza...'`.
+
+Cách dùng: thư mục Drive để chế độ **Bất kỳ ai có đường liên kết đều xem được**. Vào trang quản trị album → tab **Tải ảnh lên** → dán link thư mục → **Nhập từ Drive**.
+- Web đọc cả thư mục con và tải trước vài ảnh để mạng và bộ quét chạy song song.
+- Web chỉ lưu bản xem lên Firebase. **Ảnh gốc vẫn nằm trên Drive**, khách bấm "Tải ảnh gốc" là lấy thẳng từ Drive.
+- Thợ ảnh thêm ảnh mới thì dán lại link, ảnh đã có tự bỏ qua.
+- Nếu một ảnh bị xóa khỏi Drive, nút tải của ảnh đó sẽ trả về bản 2560px thay cho ảnh gốc.
+
+### 3. GitHub Pages
 
 1. Đẩy repo này lên GitHub, kèm `config.js` đã có cấu hình Firebase.
 2. **Settings → Pages** → Source: *Deploy from a branch* → `main` / `/ (root)` → Save.
