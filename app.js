@@ -397,6 +397,14 @@ async function driveList(folderId, onCount) {
 }
 const driveMedia = async id => (await driveFetch(`${DRIVE}/${id}?alt=media&supportsAllDrives=true&key=${encodeURIComponent(CONF.googleApiKey)}`)).blob();
 const driveDl = id => `https://drive.google.com/uc?export=download&id=${id}`;
+// Ảnh qua máy chủ ảnh của Google (lh3): không bị giới hạn lượt tải như Drive API, có CORS
+const driveImg = (id, size = 's2560') => `https://lh3.googleusercontent.com/d/${id}=${size}`;
+async function imgFetch(url) { const r = await fetch(url); if (!r.ok) throw new Error('HTTP ' + r.status); const b = await r.blob(); if (!/^image\//.test(b.type)) throw new Error('Không phải ảnh'); return b; }
+// tải ảnh để quét: ưu tiên lh3 (đủ nét 2560px), lỗi thì thử Drive API, mỗi đường thử lại vài lần
+async function driveImport(id) {
+  try { return await retry(() => imgFetch(driveImg(id)), 3); }
+  catch { return retry(() => driveMedia(id), 3); }
+}
 const itemKey = f => f.drive ? `gd|${f.id}` : `${f.name}|${f.size}|${f.lastModified}`;
 
 class Uploader {
@@ -420,7 +428,7 @@ class Uploader {
     while (this.pos < this.items.length) {
       if (this.paused) { await new Promise(r => (this._wake = r)); continue; }
       // tải trước vài ảnh Drive để mạng và bộ quét mặt chạy song song
-      for (let j = this.pos; j < Math.min(this.items.length, this.pos + 4); j++) { const it = this.items[j]; if (it.drive && !it.blobP) { it.blobP = driveMedia(it.id); it.blobP.catch(() => {}); } }
+      for (let j = this.pos; j < Math.min(this.items.length, this.pos + 3); j++) { const it = this.items[j]; if (it.drive && !it.blobP) { it.blobP = driveImport(it.id); it.blobP.catch(() => {}); } }
       const file = this.items[this.pos++];
       try {
         const id = await sha(itemKey(file));
@@ -439,7 +447,7 @@ class Uploader {
   fail(file, e) { this.st.failed++; this.errors.push(`${file.name}: ${e?.message || e}`); }
   async prepare(item, id) {
     let file = item;
-    if (item.drive) { const b = await (item.blobP || driveMedia(item.id)); item.blobP = null; file = new File([b], item.name, { type: b.type || item.type, lastModified: item.lastModified }); }
+    if (item.drive) { const b = await (item.blobP || driveImport(item.id)); item.blobP = null; file = new File([b], item.name, { type: b.type || item.type, lastModified: item.lastModified }); }
     const bmp = await loadBitmap(file); const full = drawScaled(bmp, CONF.maxSide); bmp.close?.();
     const faces = await detectFaces(full);
     const [fb, tb] = await Promise.all([toWeb(full, CONF.quality), toWeb(drawScaled(full, CONF.thumbSide), CONF.thumbQuality)]);
@@ -518,7 +526,7 @@ function Lightbox(albumId, items, k) {
   document.addEventListener('keydown', key); document.body.append(lb); show();
 }
 // ảnh gốc: trên Drive (g) → trong Storage (o) → bản xem 2560px
-const origBlob = (albumId, p) => p.g ? driveMedia(p.g).catch(() => backend.fileBlob(fpath(albumId, p.i))) : backend.fileBlob(p.o ? opath(albumId, p.i) : fpath(albumId, p.i));
+const origBlob = (albumId, p) => p.g ? driveMedia(p.g).catch(() => imgFetch(driveImg(p.g, 's0'))).catch(() => backend.fileBlob(fpath(albumId, p.i))) : backend.fileBlob(p.o ? opath(albumId, p.i) : fpath(albumId, p.i));
 const origName = (p, b) => (p.g || p.o) && !/webp/.test(b.type) ? p.n : baseName(p.n) + extOf(b);
 async function downloadOne(albumId, p) {
   try { const b = await origBlob(albumId, p); saveBlob(b, origName(p, b)); }
