@@ -282,6 +282,7 @@ async function detectFaces(canvas) {
 function encD(d) { let s = ''; for (let i = 0; i < 128; i++) s += String.fromCharCode((Math.max(-127, Math.min(127, Math.round(d[i] * 256))) + 256) & 255); return btoa(s); }
 function decD(b64, out, off) { const s = atob(b64); for (let i = 0; i < 128; i++) { let v = s.charCodeAt(i); if (v > 127) v -= 256; out[off + i] = v / 256; } }
 const r4 = v => Math.round(v * 1e4) / 1e4;
+const faceEntries = (faces, W, H) => faces.map(f => ({ b: [r4(f.x / W), r4(f.y / H), r4(f.w / W), r4(f.h / H)], d: encD(f.d) }));
 
 /* ---------------- chỉ mục album ---------------- */
 class AlbumIndex {
@@ -338,6 +339,23 @@ class AlbumIndex {
     this.photos = this.photos.filter(p => !del.has(p.i)); ids.forEach(i => this.byId.delete(i)); this.dirty = true;
     await backend.bumpAlbum(this.id, { photoCount: -ids.length, faceCount: -faces });
   }
+  // quét lại các ảnh của bộ nhận diện cũ ngay từ ảnh xem đã lưu (không cần tải lại từ Drive / máy)
+  async rescan(onProg) {
+    const list = this.stale, touched = new Set(); let done = 0, delta = 0, failed = 0;
+    const flush = async () => { for (const cid of touched) await retry(() => backend.writeChunk(this.id, cid, this.photos.filter(p => p.c === cid).map(strip))); touched.clear(); };
+    await ensureModels();
+    for (const p of list) {
+      try {
+        const bmp = await loadBitmap(await backend.fileBlob(fpath(this.id, p.i))); const c = drawScaled(bmp, CONF.maxSide); bmp.close?.();
+        const fs = faceEntries(await detectFaces(c), c.width, c.height);
+        delta += fs.length - (p.f?.length || 0); p.f = fs; p.m = FACE_MODEL; touched.add(p.c);
+      } catch { failed++; }
+      this.dirty = true; onProg?.(++done, list.length);
+      if (done % 15 === 0) await flush();
+    }
+    await flush(); if (delta) await backend.bumpAlbum(this.id, { faceCount: delta });
+    return { done, failed };
+  }
   async wipeFaces() {
     for (const cid of this.chunks.keys()) await backend.writeChunk(this.id, cid, this.photos.filter(p => p.c === cid).map(p => ({ ...strip(p), f: [] })));
     this.photos.forEach(p => (p.f = [])); this.dirty = true;
@@ -389,6 +407,7 @@ class Uploader {
   add(files) {
     const imgs = files.filter(f => f.drive || /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic|heif|avif|gif|bmp)$/i.test(f.name));
     if (!imgs.length) return toast('Không có ảnh nào hợp lệ', true);
+    if (this.rescanning) return toast('Đang quét lại ảnh cũ, đợi xong rồi tải tiếp nhé', true);
     if (!this.running && this.pos >= this.items.length) { this.items = []; this.pos = 0; this.errors = []; this.reset(); }
     this.items.push(...imgs); this.st.total += imgs.length;
     if (!this.running) this._run = this.run().finally(() => { this._run = null; this.emit(); });
@@ -425,7 +444,7 @@ class Uploader {
     const faces = await detectFaces(full);
     const [fb, tb] = await Promise.all([toWeb(full, CONF.quality), toWeb(drawScaled(full, CONF.thumbSide), CONF.thumbQuality)]);
     const W = full.width, H = full.height, ob = CONF.keepOriginal && !item.drive ? file : null;
-    const entry = { i: id, n: file.name, w: W, h: H, f: faces.map(f => ({ b: [r4(f.x / W), r4(f.y / H), r4(f.w / W), r4(f.h / H)], d: encD(f.d) })) };
+    const entry = { i: id, n: file.name, w: W, h: H, f: faceEntries(faces, W, H) };
     if (ob) entry.o = 1;
     if (item.drive) entry.g = item.id; // ảnh gốc nằm trên Drive
     entry.m = FACE_MODEL;
@@ -727,7 +746,7 @@ async function viewAlbumAdmin(id, tab = 'up') {
       <p class="mute small">JPG, PNG, WEBP. ${CONF.keepOriginal ? 'Giữ nguyên ảnh gốc để khách tải về, web dùng bản nhẹ để xem cho nhanh.' : `Ảnh được nén còn ${CONF.maxSide}px trước khi tải lên.`} Ảnh đã có sẽ tự bỏ qua.</p>
       <div class="row" style="justify-content:center"><button class="btn pri" data-pf>${ic('img')}Chọn ảnh</button><button class="btn" data-pd>${ic('folder')}Chọn thư mục</button></div></div>
       <input type="file" accept="image/*" multiple hidden data-if><input type="file" webkitdirectory multiple hidden data-id>
-      ${index.stale.length ? `<div class="card pad" style="margin-top:16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;border-color:var(--acc)"><div class="grow"><b>${nf(index.stale.length)} ảnh được quét bằng bộ nhận diện cũ</b><p class="small mute">Bộ nhận diện mới chính xác hơn nhiều. Xóa các ảnh này rồi nhập lại để khách tìm đúng.</p></div><button class="btn pri" data-rescan>Xóa để nhập lại</button></div>` : ''}
+      ${index.stale.length ? `<div class="card pad" style="margin-top:16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;border-color:var(--acc)"><div class="grow"><b data-rsh>${nf(index.stale.length)} ảnh cần quét lại bằng bộ nhận diện mới</b><p class="small mute" data-rsp>Web quét lại ngay từ ảnh đã lưu, không cần tải lại. Trong lúc quét, khách vẫn tìm được trong những ảnh đã xong.</p></div><button class="btn pri" data-rescan>Quét lại</button></div>` : ''}
       <form class="card pad" data-gd style="margin-top:16px;display:grid;gap:10px">
         <div><h3>Hoặc dán link thư mục Google Drive</h3><p class="mute small" style="margin-top:4px">Thư mục để chế độ “Bất kỳ ai có đường liên kết”. Ảnh gốc giữ nguyên trên Drive, web chỉ lưu bản xem nên nhập nhanh hơn nhiều. Thợ ảnh thêm ảnh mới thì dán lại, ảnh đã có tự bỏ qua.</p></div>
         <div class="row"><input class="inp grow" placeholder="https://drive.google.com/drive/folders/..." aria-label="Link thư mục Google Drive" value="${esc(album.driveUrl || '')}"><button class="btn pri">${ic('link')}Nhập từ Drive</button></div>
@@ -744,14 +763,25 @@ async function viewAlbumAdmin(id, tab = 'up') {
     ['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
     drop.addEventListener('drop', async e => { const files = await filesFromDrop(e.dataTransfer); up.add(files); });
     $('[data-pause]', body).onclick = () => up.pause(!up.paused);
-    $('[data-rescan]', body)?.addEventListener('click', async () => {
-      if (up.running) return toast('Đang tải ảnh lên, hãy đợi xong', true);
-      const ids = index.stale.map(p => p.i);
-      if (!await confirmBox(`Xóa ${ids.length} ảnh quét bằng bộ cũ?`, 'Sau khi xóa, anh nhập lại (từ Drive hoặc kéo thả) để quét bằng bộ nhận diện mới.', 'Xóa để nhập lại', true)) return;
-      const t = busyToast('Đang xóa…'); try { await index.remove(ids); up.seen.clear(); if (!index.photos.length) { album.coverPath = ''; await backend.saveAlbum(id, { coverPath: '' }); } meta(); tabUpload(); toast('Đã xóa, giờ anh nhập lại ảnh'); } catch (x) { toast(x.message, true); } t.done();
-    });
+    const startRescan = async () => {
+      if (up.running || up.rescanning) return;
+      up.rescanning = true; const b = $('[data-rescan]', body); if (b) b.disabled = true;
+      const t0 = performance.now();
+      try {
+        const r = await index.rescan((d, n) => {
+          const h = $('[data-rsh]', body), p = $('[data-rsp]', body); if (!h) return;
+          const el = (performance.now() - t0) / 1000;
+          h.textContent = `Đang quét lại ${nf(d)} / ${nf(n)} ảnh…`; p.textContent = d < n ? `Còn khoảng ${fmtDur((n - d) * el / d)}. Đừng đóng trang.` : 'Đang lưu…';
+        });
+        toast(`Đã quét lại ${nf(r.done - r.failed)} ảnh${r.failed ? `, lỗi ${r.failed}` : ''}`, !!r.failed, 5000);
+      } catch (x) { toast('Lỗi khi quét lại: ' + (x.message || x), true, 6000); }
+      up.rescanning = false; meta(); if (document.body.contains(body) && tab === 'up') tabUpload();
+    };
+    $('[data-rescan]', body)?.addEventListener('click', startRescan);
+    if (index.stale.length && !up.rescanning && !up.running) startRescan(); // tự quét lại, ban tổ chức không phải làm gì
     $('[data-gd]', body).onsubmit = async e => {
       e.preventDefault(); const msg = $('[data-gdmsg]', body), btn = $('[data-gd] button', body), link = $('[data-gd] input', body).value.trim();
+      if (up.rescanning) { msg.textContent = 'Đang quét lại ảnh cũ, đợi xong rồi nhập tiếp nhé.'; return; }
       const fid = driveFolderId(link); msg.style.color = '';
       if (!CONF.googleApiKey) { msg.style.color = 'var(--bad)'; msg.textContent = 'Chưa có googleApiKey trong config.js. Xem mục "Nhập từ Google Drive" trong README.'; return; }
       if (!fid) { msg.style.color = 'var(--bad)'; msg.textContent = 'Link chưa đúng. Hãy dán link thư mục dạng drive.google.com/drive/folders/…'; return; }
@@ -892,9 +922,11 @@ async function viewGuest(id) {
     const ff = FaceFinder(ffEl, {});
     ff.onGo(async (qs, thr) => {
       const res = $('[data-res]'); res.innerHTML = `<div class="reshead"><span class="spin"></span><span>Đang lọc ${nf(album.photoCount)} ảnh…</span></div>`;
-      await loadP; await sleep(30); const t0 = performance.now(); const found = index.search(qs, thr);
+      await loadP; await sleep(30);
+      if (index.photos.length && index.stale.length === index.photos.length) { res.innerHTML = `<div class="card pad" style="margin-top:28px"><b>Album đang được cập nhật bộ nhận diện mới</b><p class="mute" style="margin-top:6px">Ban tổ chức đang quét lại ảnh. Bạn quay lại sau ít phút nhé, hoặc xem tất cả ảnh bên dưới.</p></div>`; return; }
+      const t0 = performance.now(); const found = index.search(qs, thr);
       res.innerHTML = `<div class="reshead"><h2 class="grow">${found.length ? `Tìm thấy ${nf(found.length)} ảnh có bạn` : 'Chưa tìm thấy ảnh nào'}</h2>${found.length ? `<button class="btn pri" data-zip>${ic('dl')}Tải tất cả (${nf(found.length)})</button>` : ''}</div>
-        ${found.length ? '<div data-rg></div>' : `<div class="card pad mute">Thử chọn độ khớp “Rộng”, hoặc thêm một ảnh khác rõ mặt hơn của bạn.</div>`}<p class="tiny mute" style="margin-top:10px">Lọc trong ${Math.max(1, Math.round(performance.now() - t0))} ms. Nếu thấy ảnh của người khác lẫn vào, chọn “Chặt”.</p>`;
+        ${found.length ? '<div data-rg></div>' : `<div class="card pad mute">Thử chọn độ khớp “Rộng”, hoặc thêm một ảnh khác rõ mặt hơn của bạn.</div>`}<p class="tiny mute" style="margin-top:10px">${index.stale.length ? `${nf(index.stale.length)} ảnh đang được cập nhật, chưa tìm trong các ảnh này. ` : ''}Lọc trong ${Math.max(1, Math.round(performance.now() - t0))} ms. Nếu thấy ảnh của người khác lẫn vào, chọn “Chặt”.</p>`;
       if (found.length) { Gallery($('[data-rg]', res), { albumId: id, items: found }); $('[data-zip]', res).onclick = () => downloadZip(id, found, `${album.name}-anh-cua-toi`); }
       res.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
