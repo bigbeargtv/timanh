@@ -551,7 +551,7 @@ function viewHome() {
   app().innerHTML = `<section class="wrap hero">
     <div><h1>Chụp một tấm selfie, thấy ngay mọi ảnh có bạn</h1>
       <p class="lead">Hàng nghìn ảnh sự kiện, không cần lướt tìm. ${esc(CONF.appName)} nhận ra bạn và lọc đúng những tấm có mặt bạn trong vài giây.</p>
-      <form class="opener" data-open><input class="inp" placeholder="Dán link hoặc mã album" aria-label="Link hoặc mã album"><button class="btn pri big">Mở album</button></form>
+      <form class="opener" data-open><input class="inp" placeholder="Dán link album, hoặc link Google Drive" aria-label="Link album hoặc link Google Drive"><button class="btn pri big">Mở album</button></form>
       <p class="tiny mute" style="margin-top:10px">Ban tổ chức? <a href="#admin">Tạo album và tải ảnh lên</a></p></div>
     <div class="sheet">${sheetSVG()}</div></section>
   <section class="band" style="background:var(--bg2)"><div class="wrap"><h2>Ba bước, dưới một phút</h2>
@@ -568,7 +568,11 @@ function viewHome() {
       <div>${ic('qr')}<h3>Chia sẻ bằng QR</h3><p class="mute">Mỗi album một link riêng khó đoán, kèm mã QR in được và mẫu thông báo xin đồng ý.</p></div>
     </div></div></section>
   <footer class="foot"><div class="wrap row"><span class="grow">© ${new Date().getFullYear()} ${esc(CONF.appName)}</span><a href="#admin">Ban tổ chức</a></div></footer>`;
-  $('[data-open]').onsubmit = e => { e.preventDefault(); const v = $('[data-open] input').value.trim(); const m = v.match(/#a-([A-Za-z0-9]+)/) || v.match(/^([A-Za-z0-9]{8,})$/); if (m) location.hash = 'a-' + m[1]; else toast('Link hoặc mã album không hợp lệ', true); };
+  $('[data-open]').onsubmit = e => { e.preventDefault(); const v = $('[data-open] input').value.trim();
+    if (/(drive|docs)\.google\.com/.test(v) || /^[\w-]{25,}$/.test(v) && !/^[A-Za-z0-9]{20}$/.test(v)) {
+      try { sessionStorage.setItem('pendingDrive', v); } catch {}
+      toast('Đây là link Google Drive. Tạo album để nhập ảnh từ thư mục này', false, 5000); location.hash = 'admin'; return;
+    } const m = v.match(/#a-([A-Za-z0-9]+)/) || v.match(/^([A-Za-z0-9]{8,})$/); if (m) location.hash = 'a-' + m[1]; else toast('Link hoặc mã album không hợp lệ', true); };
 }
 
 async function needUser() { await authReady; if (currentUser) return true; viewLogin(); return false; }
@@ -594,6 +598,8 @@ async function viewDashboard() {
     <div data-list><div class="row mute"><span class="spin"></span>Đang tải…</div></div></section>`;
   $('[data-new]').onclick = newAlbum; $('[data-out]')?.addEventListener('click', () => backend.logout());
   try {
+    let pend = null; try { pend = sessionStorage.getItem('pendingDrive'); } catch {}
+    if (pend) newAlbum();
     const list = (await backend.listMyAlbums()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     const el = $('[data-list]');
     if (!list.length) { el.innerHTML = `<div class="card empty">${ic('folder')}<h3>Chưa có album nào</h3><p class="mute">Tạo album cho sự kiện đầu tiên, rồi kéo thả ảnh vào.</p><button class="btn pri" data-new2>${ic('plus')}Tạo album</button></div>`; $('[data-new2]').onclick = newAlbum; return; }
@@ -602,15 +608,17 @@ async function viewDashboard() {
   } catch (e) { $('[data-list]').innerHTML = `<p style="color:var(--bad)">Không tải được danh sách: ${esc(e.message)}</p>`; }
 }
 function newAlbum() {
-  modal(`<h3>Tạo album mới</h3><form class="form" data-f>
+  if ($('.ov')) return;
+  let pend = ''; try { pend = sessionStorage.getItem('pendingDrive') || ''; } catch {}
+  modal(`<h3>Tạo album mới</h3>${pend ? '<p class="small mute">Sau khi tạo, web sẽ nhập ảnh từ link Google Drive bạn vừa dán.</p>' : ''}<form class="form" data-f>
     <div class="field"><label for="an">Tên sự kiện</label><input class="inp" id="an" required maxlength="120" placeholder="Giải pickleball mở rộng tháng 12"></div>
     <div class="form2"><div class="field"><label for="ad">Ngày diễn ra</label><input class="inp" id="ad" type="date" value="${today()}"></div>
     <div class="field"><label for="ae">Xóa dữ liệu khuôn mặt sau</label><input class="inp" id="ae" type="date" value="${addDays(CONF.defaultRetentionDays)}"></div></div>
     <div class="acts"><button type="button" class="btn" data-x>Hủy</button><button class="btn pri">Tạo album</button></div></form>`, (d, close) => {
-    $('[data-x]', d).onclick = () => close(); $('#an', d).focus();
+    $('[data-x]', d).onclick = () => { try { sessionStorage.removeItem('pendingDrive'); } catch {} close(); }; $('#an', d).focus();
     $('[data-f]', d).onsubmit = async e => { e.preventDefault(); const b = $('button.pri', d); b.disabled = true;
-      const a = { id: rid(), owner: currentUser.uid, name: $('#an', d).value.trim(), date: $('#ad', d).value, expiresAt: $('#ae', d).value, desc: '', contact: CONF.defaultContact, notice: '', photoCount: 0, faceCount: 0, coverPath: '', createdAt: Date.now() };
-      try { await backend.createAlbum(a); close(); location.hash = 'admin-' + a.id; } catch (x) { toast('Không tạo được: ' + x.message, true); b.disabled = false; } };
+      const a = { id: rid(), owner: currentUser.uid, name: $('#an', d).value.trim(), date: $('#ad', d).value, expiresAt: $('#ae', d).value, desc: '', contact: CONF.defaultContact, notice: '', photoCount: 0, faceCount: 0, coverPath: '', createdAt: Date.now(), driveUrl: pend };
+      try { await backend.createAlbum(a); try { sessionStorage.removeItem('pendingDrive'); if (pend) sessionStorage.setItem('autoDrive', a.id); } catch {} close(); location.hash = 'admin-' + a.id; } catch (x) { toast('Không tạo được: ' + x.message, true); b.disabled = false; } };
   });
 }
 const albumUrl = id => `${location.origin}${location.pathname}#a-${id}`;
@@ -675,6 +683,8 @@ async function viewAlbumAdmin(id, tab = 'up') {
       } catch (x) { msg.style.color = 'var(--bad)'; msg.textContent = x.message || String(x); }
       btn.disabled = false;
     };
+    let auto = null; try { auto = sessionStorage.getItem('autoDrive'); sessionStorage.removeItem('autoDrive'); } catch {}
+    if (auto === id && album.driveUrl) $('[data-gd]', body).requestSubmit();
     const render = () => {
       const s = up.st, box = $('[data-prog]', body); if (!box) return; if (!s.total) { box.classList.add('hide'); return; } box.classList.remove('hide');
       const fin = s.done + s.skipped + s.failed, el = (performance.now() - s.t0) / 1000, rate = (s.done + s.skipped) / Math.max(el, 1);
