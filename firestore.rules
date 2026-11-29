@@ -5,7 +5,10 @@ service cloud.firestore {
       // Ai có link (mã album) cũng đọc được album; chỉ chủ album mới liệt kê album của mình
       allow get: if true;
       allow list: if request.auth != null && resource.data.owner == request.auth.uid;
-      allow create: if request.auth != null && request.resource.data.owner == request.auth.uid;
+      // chỉ tài khoản ban tổ chức (danh sách email dưới đây) mới tạo được album
+      allow create: if request.auth != null && request.resource.data.owner == request.auth.uid
+                    && request.auth.token.email_verified == true
+                    && request.auth.token.email in ['linh.gametv@gmail.com'];
       allow update: if request.auth != null && resource.data.owner == request.auth.uid
                     && request.resource.data.owner == resource.data.owner;
       allow delete: if request.auth != null && resource.data.owner == request.auth.uid;

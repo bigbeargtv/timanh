@@ -6,22 +6,23 @@ window.APP_CONFIG = {
   appName: 'TìmẢnh',
   tagline: 'Tìm ảnh của bạn bằng khuôn mặt',
 
-  // Dán cấu hình Firebase vào đây (Firebase Console → Project settings → Your apps → Web app).
-  // Để null thì web chạy ở "chế độ thử": dữ liệu chỉ lưu trong trình duyệt của máy đang dùng.
-  firebase: null,
-  /* Ví dụ:
+  // Cấu hình Firebase (Firebase Console → Project settings → Your apps → Web app).
+  // Đặt firebase: null thì web chạy "chế độ thử": dữ liệu chỉ lưu trong trình duyệt của máy đang dùng.
   firebase: {
-    apiKey: "AIza...",
-    authDomain: "ten-du-an.firebaseapp.com",
-    projectId: "ten-du-an",
-    storageBucket: "ten-du-an.firebasestorage.app",
-    appId: "1:123:web:abc"
+    apiKey: "AIzaSyDdDbiUepQ7CD_aA1LDWJY4EY0HYaEJyGI",
+    authDomain: "timanh-516115.firebaseapp.com",
+    projectId: "timanh-516115",
+    storageBucket: "timanh-516115.firebasestorage.app",
+    messagingSenderId: "942049831127",
+    appId: "1:942049831127:web:5cec8aa0dd535023466892"
   },
-  */
+  // false = bản miễn phí: ảnh để trên Google Drive, không dùng Firebase Storage (không cần gắn thẻ)
+  storage: false,
+  // Tài khoản Google được tạo album (chữ thường). Để trống [] thì ai đăng nhập cũng tạo được.
+  admins: ['linh.gametv@gmail.com'],
 
-  // API key Google để nhập ảnh từ link thư mục Google Drive (xem README, mục "Nhập từ Google Drive").
-  // Để trống thì chỉ dùng cách kéo thả ảnh.
-  googleApiKey: 'AIzaSyBDx7tCIWKDEPJJaDcXz8pnbCNMi9RT45k', // chỉ chạy trên bigbeargtv.github.io, chỉ gọi Google Drive API
+  // API key Google để nhập ảnh từ link thư mục Google Drive (chỉ chạy trên bigbeargtv.github.io, chỉ gọi Google Drive API)
+  googleApiKey: 'AIzaSyBDx7tCIWKDEPJJaDcXz8pnbCNMi9RT45k',
 
   // Cho phép người lạ tự đăng ký tài khoản ban tổ chức (false = chỉ tạo tài khoản trong Firebase Console)
   allowSignup: false,

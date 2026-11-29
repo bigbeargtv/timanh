@@ -1,5 +1,7 @@
 # TìmẢnh: website tìm ảnh bằng khuôn mặt
 
+> **Cấu hình đang chạy:** Firebase gói Spark miễn phí (project `timanh-516115`, Firestore ở Singapore, đăng nhập bằng Google), ảnh để trên Google Drive (`storage: false`). Chỉ `linh.gametv@gmail.com` được tạo album; muốn thêm người thì thêm email vào `admins` trong `config.js` **và** vào danh sách trong `firestore.rules` (dán lại vào Firebase Console → Firestore → Rules).
+
 Ban tổ chức tạo album và kéo thả ảnh vào. Khách mở link hoặc quét QR, chụp selfie, tải lên hoặc dán ảnh mặt rồi bấm **Lọc ảnh** để thấy mọi ảnh có mình và tải về **ảnh gốc nguyên chất lượng**.
 
 - Website (repo này) chạy trên **GitHub Pages**, miễn phí.
