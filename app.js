@@ -661,36 +661,77 @@ const isAdmin = u => !!u && (backend.mode === 'local' || !CONF.admins?.length ||
 const TIPS = [['sun', 'Đủ sáng', 'Đứng chỗ có ánh sáng chiếu vào mặt, tránh ngược sáng.'], ['scan', 'Nhìn thẳng', 'Mặt chính diện, không nghiêng hay cúi quá nhiều.'], ['glasses', 'Không che mặt', 'Bỏ kính râm, khẩu trang, mũ che trán.']];
 const tipsHTML = () => `<div class="tips">${TIPS.map(([i, t, d]) => `<div class="tip">${ic(i)}<div><b>${t}</b><p class="small mute">${d}</p></div></div>`).join('')}</div>`;
 
-function heroArt() {
-  // bộ ảnh xếp lớp, một khung ảnh được "khóa" bằng khung nhận diện màu xanh
-  const fr = [[20, 70, 150, 190, -6, '#ECEAE6'], [150, 30, 170, 220, 3, '#E3E0DA'], [300, 90, 150, 180, 7, '#EDEBE7'], [90, 230, 160, 150, -3, '#E6E3DE'], [240, 250, 180, 140, 4, '#EFEDEA']];
-  const people = (x, y, w, h, n) => Array.from({ length: n }, (_, k) => { const cx = x + w * (k + 1) / (n + 1), r = Math.min(w / (n * 3.2), h / 6); return `<circle cx="${cx}" cy="${y + h * .42}" r="${r}" fill="#fff"/><path d="M${cx - r * 2} ${y + h} q0 -${r * 2.6} ${r * 2} -${r * 2.6} t${r * 2} ${r * 2.6}z" fill="#fff"/>`; }).join('');
-  return `<svg viewBox="0 0 480 420" role="img" aria-label="Một chồng ảnh sự kiện, khung nhận diện khóa vào khuôn mặt của bạn">
-    <defs><filter id="sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#1C1B19" flood-opacity=".10"/></filter></defs>
-    ${fr.map(([x, y, w, h, r, c], i) => `<g transform="rotate(${r} ${x + w / 2} ${y + h / 2})" filter="url(#sh)"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="#fff"/><rect x="${x + 8}" y="${y + 8}" width="${w - 16}" height="${h - 34}" rx="3" fill="${c}"/><g opacity=".9"><clipPath id="c${i}"><rect x="${x + 8}" y="${y + 8}" width="${w - 16}" height="${h - 34}" rx="3"/></clipPath><g clip-path="url(#c${i})">${people(x + 8, y + 8, w - 16, h - 34, i % 2 ? 2 : 3)}</g></g></g>`).join('')}
-    <g transform="rotate(3 235 140)"><rect x="196" y="80" width="64" height="64" rx="10" fill="none" stroke="var(--acc)" stroke-width="3"/><path d="M190 96v-22h22M244 74h22v22M266 128v22h-22M212 150h-22v-22" stroke="var(--acc)" stroke-width="3" fill="none" stroke-linecap="round"/>
-    <rect x="268" y="52" width="58" height="26" rx="13" fill="var(--acc)"/><text x="297" y="70" text-anchor="middle" font-size="13" font-weight="600" fill="#fff" font-family="Be Vietnam Pro, sans-serif">Bạn</text></g></svg>`;
+// "ảnh" minh họa vẽ bằng SVG: bầu trời, mặt đất, vài người, theo từng bối cảnh sự kiện
+const SCENES = {
+  cuoi: ['#F7E8E4', '#EBD3CC', '#FFFFFF', ['#C9A28F', '#6B4E3D', '#F2F2F2']],
+  chay: ['#BFD9EE', '#7FB069', '#E9F2EA', ['#E4572E', '#2E86AB', '#F4D35E']],
+  hoinghi: ['#1F2A44', '#2C3A5C', '#F1C27D', ['#E8E8E8', '#3D5A80', '#98C1D9']],
+  pickle: ['#D8EEF0', '#2E8B7A', '#F5F0E6', ['#FFB703', '#219EBC', '#FB8500']],
+  tiec: ['#F3D9A4', '#C98B4B', '#FFF4DE', ['#8E3B46', '#264653', '#E9C46A']],
+};
+function photo(scene, seed = 0, w = 120, h = 90) {
+  const [sky, ground, light, cloth] = SCENES[scene]; const n = 1 + (seed % 3);
+  const ppl = Array.from({ length: n }, (_, k) => { const cx = w * (k + 1) / (n + 1) + ((seed * 7 + k * 13) % 9) - 4, r = h * (n > 2 ? .09 : .11), c = cloth[(seed + k) % 3];
+    return `<circle cx="${cx}" cy="${h * .5}" r="${r}" fill="#E9C9A8"/><path d="M${cx - r * 2} ${h} q0 -${r * 2.8} ${r * 2} -${r * 2.8} t${r * 2} ${r * 2.8}z" fill="${c}"/>`; }).join('');
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="${w}" height="${h}" fill="${sky}"/><circle cx="${w * .8}" cy="${h * .22}" r="${h * .12}" fill="${light}" opacity=".7"/><rect y="${h * .68}" width="${w}" height="${h * .32}" fill="${ground}"/>${ppl}</svg>`;
+}
+function phoneDemo() {
+  const tiles = [['chay', 1, 1], ['chay', 2, 0], ['chay', 4, 1], ['chay', 5, 0], ['chay', 7, 0], ['chay', 8, 1], ['chay', 3, 0], ['chay', 10, 1], ['chay', 11, 0], ['chay', 6, 0], ['chay', 13, 1], ['chay', 9, 0], ['chay', 12, 0], ['chay', 14, 0], ['chay', 15, 0]];
+  return `<div class="phone" aria-label="Minh họa: khách chụp selfie và nhận ngay các ảnh có mình"><div class="screen">
+    <div class="ps-top"><span class="small">Giải chạy Hồ Tây 2026</span><span class="tiny mute">1.248 ảnh</span></div>
+    <div class="ps-q"><div class="ps-av">${photo('chay', 1, 60, 60)}</div><div class="grow"><div class="ps-bar"><i></i></div><p class="tiny ps-t"><span class="a">Đang tìm trong 1.248 ảnh…</span><span class="b">Có 5 ảnh của bạn</span></p></div></div>
+    <div class="ps-grid">${tiles.map(([s, k, hit], i) => `<div class="ps-ph ${hit ? 'hit' : ''}" style="--d:${i}">${photo(s, k)}${hit ? `<span class="ok">${ic('check')}</span>` : ''}</div>`).join('')}</div>
+    <div class="ps-btn">${ic('dl')}Tải 5 ảnh gốc</div></div></div>`;
 }
 function viewHome() {
-  app().innerHTML = `<section class="wrap hero">
+  const uses = [['cuoi', 'Đám cưới', 'Khách tự tìm ảnh của mình ngay trong tiệc, không phải nhắn cô dâu chú rể.'], ['chay', 'Giải chạy, thể thao', 'Hàng nghìn ảnh trên đường đua, mỗi vận động viên chỉ cần một tấm selfie.'], ['hoinghi', 'Hội nghị, sự kiện doanh nghiệp', 'Đại biểu nhận ảnh của mình ngay sau phiên, gắn thương hiệu sự kiện.'], ['pickle', 'Câu lạc bộ, giải đấu', 'Mỗi giải có một album, thành viên tự lấy ảnh để đăng mạng xã hội.']];
+  app().innerHTML = `<section class="hero2"><div class="wrap hero2-in">
     <div class="hero-t">
-      <h1>Tìm ảnh của bạn trong sự kiện.</h1>
-      <p class="lead">Một tấm selfie là đủ. ${esc(CONF.appName)} lọc ra những khoảnh khắc có bạn trong hàng trăm, hàng nghìn tấm ảnh, chỉ trong vài giây.</p>
-      <form class="opener" data-open><label class="sr" for="openIn">Link album</label><input class="inp" id="openIn" placeholder="Dán link album bạn nhận được" autocomplete="off"><button class="btn pri lg">Mở album</button></form>
-      <p class="small mute">Bạn là ban tổ chức? <a href="#admin">Tạo album</a> · <a href="#huong-dan">Xem hướng dẫn</a></p>
+      <span class="pill">${ic('scan')}Nhận diện khuôn mặt cho ảnh sự kiện</span>
+      <h1>Khách tự tìm ảnh của mình, chỉ bằng một tấm selfie.</h1>
+      <p class="lead">Không còn cảnh lướt hàng nghìn tấm hay nhắn tin xin ảnh. Ban tổ chức dán link Google Drive, ${esc(CONF.appName)} lo phần còn lại: nhận diện khuôn mặt, tạo link và mã QR cho khách.</p>
+      <div class="row"><a class="btn pri lg" href="#admin">Tạo album cho sự kiện</a><a class="btn lg" href="#cach-hoat-dong">Xem cách hoạt động</a></div>
+      <ul class="trust">${['Không cần cài ứng dụng', 'Ảnh gốc giữ nguyên trên Drive', 'Selfie không rời khỏi máy khách'].map(t => `<li>${ic('check')}${t}</li>`).join('')}</ul>
     </div>
-    <div class="hero-art">${heroArt()}</div></section>
-  <section class="band soft"><div class="wrap">
-    <h2>Ba bước, chưa đến một phút</h2>
-    <div class="how">
-      ${[['qr', 'Mở album', 'Quét mã QR tại sự kiện hoặc mở link ban tổ chức gửi.'], ['cam', 'Thêm ảnh khuôn mặt', 'Chụp selfie, chọn ảnh có sẵn hoặc dán ảnh. Ảnh chỉ xử lý trên máy bạn.'], ['dl', 'Nhận ảnh của bạn', 'Xem những tấm có bạn, tải từng tấm hoặc cả bộ ảnh gốc.']].map(([i, t, d]) => `<div class="how-i">${ic(i)}<h3>${t}</h3><p class="mute">${d}</p></div>`).join('')}
+    <div class="hero-demo">${phoneDemo()}<p class="tiny mute cap">Minh họa giao diện trên điện thoại</p></div></div>
+    <div class="wrap opener-w"><form class="opener card" data-open><label class="sr" for="openIn">Link album</label>${ic('link')}<input class="inp bare" id="openIn" placeholder="Khách: dán link album để mở" autocomplete="off"><button class="btn pri">Mở album</button></form></div></section>
+
+  <section class="band"><div class="wrap">
+    <div class="vs">
+      <div class="vs-c before"><p class="small mute">Trước đây</p><h3>Lướt 1.000 tấm để tìm 5 tấm của mình</h3><div class="vs-grid">${Array.from({ length: 24 }, (_, i) => `<span>${photo(['tiec', 'cuoi', 'hoinghi'][i % 3], i, 60, 45)}</span>`).join('')}</div><p class="small mute">Khách bỏ cuộc, ban tổ chức bị nhắn tin xin ảnh cả tuần.</p></div>
+      <div class="vs-arrow" aria-hidden="true">${ic('back')}</div>
+      <div class="vs-c after"><p class="small acc-t">Với ${esc(CONF.appName)}</p><h3>Một selfie, vài giây, đúng ảnh của bạn</h3><div class="vs-grid hit">${Array.from({ length: 6 }, (_, i) => `<span>${photo('tiec', i * 3 + 1, 60, 45)}<i>${ic('check')}</i></span>`).join('')}</div><p class="small mute">Xem lớn, tải từng tấm hoặc cả bộ ảnh gốc chỉ với một lần bấm.</p></div>
     </div></div></section>
-  <section class="band"><div class="wrap two">
-    <div><h2>Dành cho ban tổ chức</h2><p class="mute lead2">Không cần tải ảnh lên đâu cả. Dán link thư mục Google Drive của thợ ảnh, ${esc(CONF.appName)} đọc ảnh, nhận diện khuôn mặt và tạo sẵn link, mã QR để gửi khách.</p>
-      <ul class="checks">${['Nhập trực tiếp từ link Google Drive, ảnh gốc giữ nguyên chỗ cũ', 'Nhận diện tốt cả ảnh đông người, mặt nhỏ', 'Mã QR in được, mẫu thông báo xin đồng ý có sẵn', 'Tự gỡ ảnh khi có người yêu cầu, có hạn xóa dữ liệu khuôn mặt'].map(t => `<li>${ic('check')}${t}</li>`).join('')}</ul>
-      <div class="row" style="margin-top:22px"><a class="btn pri" href="#admin">Tạo album</a><a class="btn" href="#huong-dan">Hướng dẫn từng bước</a></div></div>
-    <div class="card pad privacy"><h3>${ic('shield')}Riêng tư là mặc định</h3><p class="mute">Ảnh selfie của khách không rời khỏi điện thoại của họ. Mỗi album có link riêng khó đoán, và dữ liệu khuôn mặt được xóa theo hạn ban tổ chức đặt.</p></div>
+
+  <section class="band soft" id="cach-hoat-dong"><div class="wrap">
+    <div class="sec-t"><h2>Hoạt động thế nào</h2><p class="lead">Hai phía, mỗi phía chỉ ba bước.</p></div>
+    <div class="flows">
+      <div class="flow card pad"><p class="small acc-t">Ban tổ chức</p><ol>${[['Dán link Google Drive', 'Thư mục ảnh của thợ chụp, chỉ cần chế độ “ai có link đều xem được”.'], ['Để web tự nhận diện', 'Khoảng 60 ảnh mỗi phút trên laptop. Thêm ảnh mới, nhập lại là xong.'], ['Gửi link hoặc in mã QR', 'Kèm mẫu thông báo xin đồng ý có sẵn.']].map(([t, d]) => `<li><b>${t}</b><p class="small mute">${d}</p></li>`).join('')}</ol></div>
+      <div class="flow card pad"><p class="small acc-t">Khách</p><ol>${[['Quét QR hoặc mở link', 'Trên điện thoại hay máy tính, không cần đăng nhập.'], ['Chụp selfie hoặc chọn ảnh', 'Ảnh được xử lý ngay trên máy của khách.'], ['Nhận ảnh của mình', 'Chạm để xem lớn, tải ảnh gốc từng tấm hoặc cả bộ.']].map(([t, d]) => `<li><b>${t}</b><p class="small mute">${d}</p></li>`).join('')}</ol></div>
+    </div></div></section>
+
+  <section class="band"><div class="wrap">
+    <div class="sec-t"><h2>Dùng cho mọi sự kiện có nhiều ảnh</h2></div>
+    <div class="uses">${uses.map(([s, t, d], i) => `<article class="use"><div class="use-img">${photo(s, i * 5 + 2, 320, 200)}</div><h3>${t}</h3><p class="small mute">${d}</p></article>`).join('')}</div>
   </div></section>
+
+  <section class="band soft"><div class="wrap feat2">
+    <div><h2>Mọi thứ ban tổ chức cần</h2><p class="lead" style="margin-top:12px">Làm ra để một người cũng vận hành được album cho sự kiện hàng nghìn khách.</p></div>
+    <div class="fgrid">${[['folder', 'Nhập thẳng từ Google Drive', 'Không tải lên, không trùng lặp, ảnh gốc ở nguyên chỗ cũ.'], ['users', 'Bắt cả mặt nhỏ', 'Ảnh đông người được quét thêm từng vùng để không sót ai.'], ['zap', 'Lọc trong tích tắc', 'Kết quả hiện gần như ngay lập tức, kể cả album hàng nghìn ảnh.'], ['qr', 'Link riêng và mã QR', 'Mỗi album một link khó đoán, mã QR in được ngay.'], ['trash', 'Gỡ ảnh theo yêu cầu', 'Lọc theo khuôn mặt người yêu cầu rồi xóa trong một lần.'], ['clock', 'Hạn xóa dữ liệu', 'Đặt ngày xóa dữ liệu khuôn mặt cho từng album.']].map(([i, t, d]) => `<div class="f">${ic(i)}<h3>${t}</h3><p class="small mute">${d}</p></div>`).join('')}</div>
+  </div></section>
+
+  <section class="band"><div class="wrap">
+    <div class="proof card">
+      <div><p class="small acc-t">Đã chạy thử trên album sự kiện thật</p><h2>202 ảnh, 900 khuôn mặt</h2><p class="mute" style="margin-top:8px">Số đo khi nhập một album hội thảo doanh nghiệp trên laptop thông thường.</p></div>
+      <div class="nums">${[['~60', 'ảnh nhập mỗi phút'], ['5 ms', 'để lọc cả album'], ['0', 'ảnh tải lên máy chủ']].map(([n, l]) => `<div><b>${n}</b><span>${l}</span></div>`).join('')}</div>
+    </div></div></section>
+
+  <section class="band soft"><div class="wrap two">
+    <div><h2>Riêng tư là mặc định</h2><p class="lead" style="margin-top:12px">Khách tin tưởng thì mới dùng. ${esc(CONF.appName)} được thiết kế để thu thập ít nhất có thể.</p></div>
+    <ul class="checks big">${['Ảnh selfie của khách xử lý ngay trên điện thoại họ, không gửi đi, không lưu', 'Mỗi album một link riêng, không ai liệt kê được album của người khác', 'Dữ liệu khuôn mặt tự hết hạn theo ngày ban tổ chức đặt', 'Mẫu thông báo xin đồng ý có sẵn để gửi kèm link album'].map(t => `<li>${ic('shield')}${t}</li>`).join('')}</ul>
+  </div></section>
+
+  <section class="cta"><div class="wrap cta-in"><h2>Sự kiện tới, để khách tự tìm ảnh của mình.</h2><p>Tạo album đầu tiên chỉ mất vài phút với link Google Drive sẵn có.</p><div class="row center"><a class="btn lg inv-w" href="#admin">Tạo album ngay</a><a class="btn lg inv" href="#huong-dan">Đọc hướng dẫn</a></div></div></section>
   ${footer()}`;
   $('[data-open]').onsubmit = e => {
     e.preventDefault(); const v = $('#openIn').value.trim();
@@ -1035,10 +1076,11 @@ function route() {
   const h = location.hash.replace(/^#/, '');
   $$('[data-nav]').forEach(a => a.classList.toggle('on', h.startsWith(a.dataset.nav) && (a.dataset.nav !== '' || !h)));
   document.title = `${CONF.appName} · ${CONF.tagline || 'Tìm ảnh bằng khuôn mặt'}`;
-  if (!h.startsWith('huong-dan')) window.scrollTo(0, 0);
+  if (!h.startsWith('huong-dan') && h !== 'cach-hoat-dong') window.scrollTo(0, 0);
   if (h === 'admin') return viewDashboard();
   if (h.startsWith('admin-')) return viewAlbumAdmin(h.slice(6));
   if (h.startsWith('a-')) return viewGuest(h.slice(2));
+  if (h === 'cach-hoat-dong') { if (!$('#cach-hoat-dong')) viewHome(); setTimeout(() => $('#cach-hoat-dong')?.scrollIntoView({ behavior: 'smooth' }), 30); return; }
   if (h.startsWith('huong-dan')) { if (!$('.help')) viewHelp(h); else document.getElementById(h)?.scrollIntoView({ behavior: 'smooth' }); return; }
   viewHome();
 }
